@@ -1049,179 +1049,242 @@ static void console_task(void *parameter)
     (void)parameter;
 
     char line[128];
+    size_t line_length = 0;
 
     print_console_help();
 
     while (1)
     {
-        printf("> ");
-        fflush(stdout);
+        /*
+         * USB-UART может отдавать по одному символу.
+         * Поэтому собираем строку вручную до Enter.
+         */
+        const int received_char = getchar();
 
-        if (fgets(line, sizeof(line), stdin) == NULL)
+        if (received_char == EOF)
         {
             clearerr(stdin);
 
-            vTaskDelay(pdMS_TO_TICKS(100));
+            vTaskDelay(pdMS_TO_TICKS(20));
 
             continue;
         }
 
         /*
-         * Удаляем символы перевода строки.
+         * Enter может приходить как \r, \n
+         * или последовательность \r\n.
          */
-        line[strcspn(line, "\r\n")] = '\0';
-
-        string_to_lower(line);
-
-        if (line[0] == '\0')
-        {
-            continue;
-        }
-
-        /*
-         * Команда help.
-         */
-        if (strcmp(line, "help") == 0)
-        {
-            print_console_help();
-
-            continue;
-        }
-
-        /*
-         * Команда status.
-         */
-        if (strcmp(line, "status") == 0)
-        {
-            host_send_status_request();
-
-            continue;
-        }
-
-        /*
-         * Команда freq get.
-         */
-        if (strcmp(line, "freq get") == 0)
-        {
-            host_send_frequency_get();
-
-            continue;
-        }
-
-        /*
-         * Команда key <name>.
-         */
-        char key_name[32];
-
         if (
-            sscanf(
-                line,
-                "key %31s",
-                key_name
-            ) == 1
+            received_char == '\r' ||
+            received_char == '\n'
         )
         {
-            uint8_t key_num = 0;
-            uint8_t press_type = 0;
+            printf("\r\n");
+            fflush(stdout);
+            /*
+             * Игнорируем пустое нажатие Enter.
+             */
+            if (line_length == 0)
+            {
+                continue;
+            }
+
+            line[line_length] = '\0';
+            line_length = 0;
+
+            string_to_lower(line);
+
+            /*
+             * help
+             */
+            if (strcmp(line, "help") == 0)
+            {
+                print_console_help();
+
+                continue;
+            }
+
+            /*
+             * status
+             */
+            if (strcmp(line, "status") == 0)
+            {
+                host_send_status_request();
+
+                continue;
+            }
+
+            /*
+             * freq get
+             */
+            if (strcmp(line, "freq get") == 0)
+            {
+                host_send_frequency_get();
+
+                continue;
+            }
+
+            /*
+             * key <name>
+             */
+            char key_name[32];
 
             if (
-                parse_key_name(
-                    key_name,
-                    &key_num,
-                    &press_type
-                )
-            )
-            {
-                host_send_key(
-                    key_num,
-                    press_type
-                );
-            }
-            else
-            {
-                printf(
-                    "Unknown key: %s\n",
+                sscanf(
+                    line,
+                    "key %31s",
                     key_name
-                );
-            }
-
-            continue;
-        }
-
-        /*
-         * Команда:
-         * freq set A 3 hop
-         */
-        char band_text[8];
-        char mode_text[16];
-        int channel = 0;
-
-        if (
-            sscanf(
-                line,
-                "freq set %7s %d %15s",
-                band_text,
-                &channel,
-                mode_text
-            ) == 3
-        )
-        {
-            uint8_t band = 0;
-            uint8_t hop = 0;
-
-            if (!parse_band(band_text, &band))
-            {
-                printf(
-                    "Invalid band. Use A, B or C.\n"
-                );
-
-                continue;
-            }
-
-            if (channel < 0 || channel > 16)
-            {
-                printf(
-                    "Invalid channel. "
-                    "Use a value from 0 to 16.\n"
-                );
-
-                continue;
-            }
-
-            if (strcmp(mode_text, "hop") == 0)
-            {
-                hop = 1;
-            }
-            else if (
-                strcmp(mode_text, "fixed") == 0
+                ) == 1
             )
             {
-                hop = 0;
+                uint8_t key_num = 0;
+                uint8_t press_type = 0;
+
+                if (
+                    parse_key_name(
+                        key_name,
+                        &key_num,
+                        &press_type
+                    )
+                )
+                {
+                    host_send_key(
+                        key_num,
+                        press_type
+                    );
+                }
+                else
+                {
+                    printf(
+                        "Unknown key: %s\n",
+                        key_name
+                    );
+                }
+
+                continue;
             }
-            else
+
+            /*
+             * freq set A 3 hop
+             */
+            char band_text[8];
+            char mode_text[16];
+            int channel = 0;
+
+            if (
+                sscanf(
+                    line,
+                    "freq set %7s %d %15s",
+                    band_text,
+                    &channel,
+                    mode_text
+                ) == 3
+            )
             {
-                printf(
-                    "Invalid mode. "
-                    "Use hop or fixed.\n"
+                uint8_t band = 0;
+                uint8_t hop = 0;
+
+                if (!parse_band(band_text, &band))
+                {
+                    printf(
+                        "Invalid band. Use A, B or C.\n"
+                    );
+
+                    continue;
+                }
+
+                if (channel < 0 || channel > 16)
+                {
+                    printf(
+                        "Invalid channel. "
+                        "Use a value from 0 to 16.\n"
+                    );
+
+                    continue;
+                }
+
+                if (strcmp(mode_text, "hop") == 0)
+                {
+                    hop = 1;
+                }
+                else if (
+                    strcmp(mode_text, "fixed") == 0
+                )
+                {
+                    hop = 0;
+                }
+                else
+                {
+                    printf(
+                        "Invalid mode. "
+                        "Use hop or fixed.\n"
+                    );
+
+                    continue;
+                }
+
+                host_send_frequency_set(
+                    band,
+                    (uint8_t)channel,
+                    hop
                 );
 
                 continue;
             }
 
-            host_send_frequency_set(
-                band,
-                (uint8_t)channel,
-                hop
+            printf(
+                "Unknown command: %s\n"
+                "Enter help to see available commands.\n",
+                line
             );
 
             continue;
         }
 
-        printf(
-            "Unknown command: %s\n"
-            "Enter help to see available commands.\n",
-            line
-        );
+        /*
+         * Backspace.
+         */
+        if (
+            received_char == '\b' ||
+            received_char == 127
+        )
+        {
+            if (line_length > 0)
+            {
+                line_length--;
+                printf("\b \b");
+                fflush(stdout);
+            }
+
+            continue;
+        }
+
+        /*
+         * Сохраняем печатный ASCII-символ.
+         * Команды вводятся только в английской раскладке.
+         */
+        if (
+            received_char >= 32 &&
+            received_char <= 126
+        )
+        {
+            if (line_length < sizeof(line) - 1)
+            {
+                line[line_length++] =
+                    (char)received_char;
+                    putchar(received_char);
+                    fflush(stdout);
+            }
+            else
+            {
+                printf(
+                    "Command is too long. "
+                    "Input buffer cleared.\n"
+                );
+
+                line_length = 0;
+            }
+        }
     }
 }
 
