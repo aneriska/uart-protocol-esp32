@@ -1,0 +1,2 @@
+source C:/esp_projects/uart_protocol/build/gdbinit/symbols
+source C:/esp_projects/uart_protocol/build/gdbinit/connect
