@@ -1,0 +1,15 @@
+# ESP-IDF build files
+build/
+sdkconfig.old
+
+# Native protocol tests
+tests/build/
+tests/protocol_tests.exe
+
+# IDE files
+.vscode/
+.idea/
+
+# Temporary files
+*.log
+*.tmp
