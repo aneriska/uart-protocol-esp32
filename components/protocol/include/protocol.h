@@ -97,6 +97,7 @@ typedef struct
  * Инициализация парсера.
  */
 void protocol_parser_init(protocol_parser_t *parser);
+void protocol_parser_reset(protocol_parser_t *parser);
 
 /*
  * Передача одного принятого байта конечному автомату.

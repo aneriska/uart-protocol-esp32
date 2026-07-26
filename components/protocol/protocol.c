@@ -50,6 +50,16 @@ void protocol_parser_init(protocol_parser_t *parser)
     parser->state = PROTOCOL_STATE_WAIT_HEADER_FIRST;
 }
 
+void protocol_parser_reset(protocol_parser_t *parser)
+{
+    if (parser == NULL)
+    {
+        return;
+    }
+
+    protocol_reset_frame(parser);
+}
+
 uint16_t protocol_calculate_checksum(
     const uint8_t *data,
     uint16_t data_length

@@ -140,7 +140,7 @@ static void print_hex_packet(
 
 
 /*
- * Сериализация и отправка пакета.
+ * Сериализация и отправка нормального пакета.
  */
 static bool send_packet(
     uart_port_t uart_port,
@@ -202,8 +202,50 @@ static bool send_packet(
 
 
 /*
- * Название диапазона.
+ * Отправка заранее подготовленного массива байтов.
+ * Используется для проверки повреждённых пакетов.
  */
+static bool send_raw_bytes(
+    uart_port_t uart_port,
+    const char *prefix,
+    const uint8_t *data,
+    size_t length
+)
+{
+    if (data == NULL || length == 0)
+    {
+        return false;
+    }
+
+    print_hex_packet(
+        prefix,
+        data,
+        length
+    );
+
+    const int written =
+        uart_write_bytes(
+            uart_port,
+            data,
+            length
+        );
+
+    if (written != (int)length)
+    {
+        ESP_LOGE(
+            TAG,
+            "%s only %d of %u bytes sent",
+            prefix,
+            written,
+            (unsigned int)length
+        );
+
+        return false;
+    }
+
+    return true;
+}
+
 static const char *get_band_name(uint8_t band)
 {
     switch (band)
@@ -650,10 +692,28 @@ static void soc_receive_task(void *parameter)
                 pdMS_TO_TICKS(100)
             );
 
-        if (received_length <= 0)
-        {
-            continue;
-        }
+if (received_length <= 0)
+{
+    /*
+     * Если приём уже начался, но продолжение пакета
+     * не пришло за время ожидания, пакет считается оборванным.
+     */
+    if (
+        parser.state !=
+        PROTOCOL_STATE_WAIT_HEADER_FIRST
+    )
+    {
+        ESP_LOGW(
+            TAG,
+            "[SOC] Incomplete packet timed out. "
+            "Parser reset."
+        );
+
+        protocol_parser_reset(&parser);
+    }
+
+    continue;
+}
 
         for (
             int index = 0;
@@ -712,10 +772,24 @@ static void host_receive_task(void *parameter)
                 pdMS_TO_TICKS(100)
             );
 
-        if (received_length <= 0)
-        {
-            continue;
-        }
+if (received_length <= 0)
+{
+    if (
+        parser.state !=
+        PROTOCOL_STATE_WAIT_HEADER_FIRST
+    )
+    {
+        ESP_LOGW(
+            TAG,
+            "[HOST] Incomplete response timed out. "
+            "Parser reset."
+        );
+
+        protocol_parser_reset(&parser);
+    }
+
+    continue;
+}
 
         for (
             int index = 0;
@@ -869,6 +943,162 @@ static void host_send_status_request(void)
         HOST_UART,
         "[HOST] TX:",
         &packet
+    );
+}
+
+/*
+ * Отправка корректного пакета Up,
+ * в котором намеренно повреждена checksum.
+ */
+static void host_test_bad_checksum(void)
+{
+    protocol_packet_t packet =
+    {
+        .command = COMMAND_HOST_TO_SOC,
+        .data_length = 4,
+        .data =
+        {
+            CMD_TYPE_KEY,
+            0,
+            0,
+            0
+        }
+    };
+
+    uint8_t raw_packet[
+        PROTOCOL_MAX_DATA_SIZE +
+        PROTOCOL_OVERHEAD_SIZE
+    ];
+
+    const size_t length =
+        protocol_serialize(
+            &packet,
+            raw_packet,
+            sizeof(raw_packet)
+        );
+
+    if (length < 4)
+    {
+        ESP_LOGE(
+            TAG,
+            "[TEST] Failed to create checksum test"
+        );
+
+        return;
+    }
+
+    /*
+     * Последние два байта — Tail.
+     * Перед ними находятся два байта checksum.
+     * length - 3 — младший байт checksum.
+     */
+    raw_packet[length - 3] ^= 0x01;
+
+    send_raw_bytes(
+        HOST_UART,
+        "[TEST bad checksum] TX:",
+        raw_packet,
+        length
+    );
+}
+
+/*
+ * Отправляет только начало пакета,
+ * ждёт срабатывания тайм-аута,
+ * затем отправляет полноценную команду Right.
+ */
+static void host_test_truncated_packet(void)
+{
+    static const uint8_t incomplete_packet[] =
+    {
+        0xFE,
+        0xEF,
+        0x22,
+        0x00,
+        0x04,
+        0x40,
+        0x00
+    };
+
+    send_raw_bytes(
+        HOST_UART,
+        "[TEST truncated] TX:",
+        incomplete_packet,
+        sizeof(incomplete_packet)
+    );
+
+    /*
+     * uart_read_bytes ожидает 100 мс.
+     * Здесь намеренно ждём дольше.
+     */
+    vTaskDelay(pdMS_TO_TICKS(250));
+
+    /*
+     * После сброса парсер должен принять новый пакет.
+     */
+    host_send_key(
+        3,
+        0
+    );
+}
+
+/*
+ * Отправка мусорных байтов,
+ * после которых идёт корректная команда Down.
+ */
+static void host_test_garbage(void)
+{
+    static const uint8_t garbage[] =
+    {
+        0x11,
+        0x92,
+        0xFF,
+        0x00,
+        0xFE,
+        0x01,
+        0xAB
+    };
+
+    send_raw_bytes(
+        HOST_UART,
+        "[TEST garbage] TX:",
+        garbage,
+        sizeof(garbage)
+    );
+
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    /*
+     * После мусора парсер должен найти новый FE EF
+     * и принять нормальный пакет Down.
+     */
+    host_send_key(1, 0);
+}
+
+
+/*
+ * Пакет имеет правильную структуру,
+ * но содержит несуществующий key_num.
+ */
+static void host_test_invalid_key(void)
+{
+    host_send_key(
+        99,
+        0
+    );
+}
+
+
+/*
+ * Пакет имеет правильную структуру,
+ * но значения радиопараметров недопустимы.
+ */
+static void host_test_invalid_frequency(void)
+{
+    host_send_frequency_set(
+        3,  /* допустимы только 0, 1, 2 */
+        17, /* допустимы только 0...16 */
+        2   /* допустимы только 0 или 1 */
     );
 }
 
@@ -1035,6 +1265,17 @@ static void print_console_help(void)
         "  status\n"
         "  help\n\n"
     );
+
+        printf(
+        "  test checksum\n"
+        "  test garbage\n"
+        "  test invalid_key\n"
+        "  test invalid_freq\n"
+    );
+
+    printf(
+    "  test truncated\n"
+    );
 }
 
 
@@ -1123,6 +1364,34 @@ static void console_task(void *parameter)
 
                 continue;
             }
+
+            if (strcmp(line, "test checksum") == 0)
+        {
+            host_test_bad_checksum();
+
+            continue;
+        }
+
+        if (strcmp(line, "test garbage") == 0)
+        {
+            host_test_garbage();
+
+            continue;
+        }
+
+        if (strcmp(line, "test invalid_key") == 0)
+        {
+            host_test_invalid_key();
+
+            continue;
+        }
+
+        if (strcmp(line, "test invalid_freq") == 0)
+        {
+            host_test_invalid_frequency();
+
+            continue;
+        }
 
             /*
              * key <name>
@@ -1228,6 +1497,13 @@ static void console_task(void *parameter)
                     (uint8_t)channel,
                     hop
                 );
+
+                continue;
+            }
+
+        if (strcmp(line, "test truncated") == 0)
+            {
+                host_test_truncated_packet();
 
                 continue;
             }
